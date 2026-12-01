@@ -3,6 +3,7 @@ package aws
 import (
 	"context"
 	"fmt"
+        "sort"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
@@ -66,11 +67,13 @@ func fetchInstances(ctx context.Context, client *ec2.Client, region string, expe
 	return resources, nil
 }
 
+
 func fetchVPCs(ctx context.Context, client *ec2.Client, region string, expected []model.Resource) ([]model.Resource, []error) {
 	ids := make([]string, 0, len(expected))
 	for _, e := range expected {
 		ids = append(ids, e.CloudID)
 	}
+
 	out, err := client.DescribeVpcs(ctx, &ec2.DescribeVpcsInput{
 		VpcIds: ids,
 	})
@@ -79,6 +82,8 @@ func fetchVPCs(ctx context.Context, client *ec2.Client, region string, expected 
 	}
 
 	var resources []model.Resource
+	var fetchErrors []error
+
 	for _, vpc := range out.Vpcs {
 		id := aws.ToString(vpc.VpcId)
 		tags := ec2TagMap(vpc.Tags)
@@ -86,15 +91,50 @@ func fetchVPCs(ctx context.Context, client *ec2.Client, region string, expected 
 		if name == "" {
 			name = id
 		}
+
+		// Retrieve actual VPC DNS settings.
+		dnsSupport, dnsHostnames := true, true
+
+		dnsSupportOut, dnsSupportErr := client.DescribeVpcAttribute(
+			ctx,
+			&ec2.DescribeVpcAttributeInput{
+				VpcId:     aws.String(id),
+				Attribute: ec2types.VpcAttributeName("enableDnsSupport"),
+			},
+		)
+		if dnsSupportErr != nil {
+			fetchErrors = append(fetchErrors,
+				fmt.Errorf("describe VPC DNS support %s: %w", id, dnsSupportErr))
+		} else if dnsSupportOut.EnableDnsSupport != nil {
+		        dnsSupport = aws.ToBool(dnsSupportOut.EnableDnsSupport.Value)
+		}
+
+		dnsHostnamesOut, dnsHostnamesErr := client.DescribeVpcAttribute(
+			ctx,
+			&ec2.DescribeVpcAttributeInput{
+				VpcId:     aws.String(id),
+				Attribute: ec2types.VpcAttributeName("enableDnsHostnames"),
+			},
+		)
+		if dnsHostnamesErr != nil {
+			fetchErrors = append(fetchErrors,
+				fmt.Errorf("describe VPC DNS hostnames %s: %w", id, dnsHostnamesErr))
+		} else if dnsHostnamesOut.EnableDnsHostnames != nil {
+			dnsHostnames = aws.ToBool(dnsHostnamesOut.EnableDnsHostnames.Value)
+		}
+
 		attrs := map[string]any{
 			"cidr_block":           aws.ToString(vpc.CidrBlock),
-			"enable_dns_hostnames": nil,
-			"enable_dns_support":   nil,
+			"enable_dns_hostnames": dnsHostnames,
+			"enable_dns_support":   dnsSupport,
 			"instance_tenancy":     string(vpc.InstanceTenancy),
 		}
-		resources = append(resources, baseResource("aws_vpc", id, name, region, attrs, tags))
+
+		resources = append(resources,
+			baseResource("aws_vpc", id, name, region, attrs, tags))
 	}
-	return resources, nil
+
+	return resources, fetchErrors
 }
 
 func fetchSubnets(ctx context.Context, client *ec2.Client, region string, expected []model.Resource) ([]model.Resource, []error) {
@@ -164,22 +204,72 @@ func ec2TagMap(tags []ec2types.Tag) map[string]string {
 	return out
 }
 
+
 func normalizeRules(perms []ec2types.IpPermission) []map[string]any {
 	var rules []map[string]any
+
 	for _, p := range perms {
 		rule := map[string]any{
-			"protocol":   aws.ToString(p.IpProtocol),
-			"from_port":  p.FromPort,
-			"to_port":    p.ToPort,
+			"protocol":          aws.ToString(p.IpProtocol),
+			"from_port":         int64(aws.ToInt32(p.FromPort)),
+			"to_port":           int64(aws.ToInt32(p.ToPort)),
+			"cidr_blocks":       []string{},
+			"ipv6_cidr_blocks": []string{},
+			"prefix_list_ids":   []string{},
+			"security_groups":  []string{},
+			"self":              false,
 		}
-		var cidrs []string
+
+		var descriptions []string
+
 		for _, r := range p.IpRanges {
-			cidrs = append(cidrs, aws.ToString(r.CidrIp))
+			rule["cidr_blocks"] = append(
+				rule["cidr_blocks"].([]string),
+				aws.ToString(r.CidrIp),
+			)
+			if d := aws.ToString(r.Description); d != "" {
+				descriptions = append(descriptions, d)
+			}
 		}
-		if len(cidrs) > 0 {
-			rule["cidr_blocks"] = cidrs
+
+		for _, r := range p.Ipv6Ranges {
+			rule["ipv6_cidr_blocks"] = append(
+				rule["ipv6_cidr_blocks"].([]string),
+				aws.ToString(r.CidrIpv6),
+			)
+			if d := aws.ToString(r.Description); d != "" {
+				descriptions = append(descriptions, d)
+			}
 		}
+
+		for _, r := range p.PrefixListIds {
+			rule["prefix_list_ids"] = append(
+				rule["prefix_list_ids"].([]string),
+				aws.ToString(r.PrefixListId),
+			)
+		}
+
+		for _, r := range p.UserIdGroupPairs {
+			rule["security_groups"] = append(
+				rule["security_groups"].([]string),
+				aws.ToString(r.GroupId),
+			)
+			if d := aws.ToString(r.Description); d != "" {
+				descriptions = append(descriptions, d)
+			}
+		}
+
+		sort.Strings(rule["cidr_blocks"].([]string))
+		sort.Strings(rule["ipv6_cidr_blocks"].([]string))
+		sort.Strings(rule["prefix_list_ids"].([]string))
+		sort.Strings(rule["security_groups"].([]string))
+
+		if len(descriptions) > 0 {
+			rule["description"] = descriptions[0]
+		}
+
 		rules = append(rules, rule)
 	}
+
 	return rules
 }

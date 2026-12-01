@@ -1,5 +1,4 @@
-
-name: Drift Detector CI
+name: Drift Detector CI/CD
 
 on:
   push:
@@ -14,10 +13,11 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   ci:
-    name: Test and Build
+    name: Test, Build, Scan, and Push
     runs-on: ubuntu-latest
 
     steps:
@@ -43,3 +43,26 @@ jobs:
           format: table
           exit-code: '0'
           severity: CRITICAL,HIGH
+
+      - name: Configure AWS credentials using OIDC
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ap-south-1
+
+      - name: Login to Amazon ECR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Tag Docker image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          docker tag drift-detector:ci 304896043092.dkr.ecr.ap-south-1.amazonaws.com/drift-detector:latest
+          docker tag drift-detector:ci 304896043092.dkr.ecr.ap-south-1.amazonaws.com/drift-detector:${{ github.sha }}
+
+      - name: Push Docker image to ECR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          docker push 304896043092.dkr.ecr.ap-south-1.amazonaws.com/drift-detector:latest
+          docker push 304896043092.dkr.ecr.ap-south-1.amazonaws.com/drift-detector:${{ github.sha }}

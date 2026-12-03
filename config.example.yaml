@@ -1,0 +1,36 @@
+﻿database: /tmp/driftctl.db
+
+api:
+  addr: ":8080"
+
+workspaces:
+  - name: prod
+    provider: aws
+    state:
+      backend: s3
+      bucket: YOUR_TERRAFORM_STATE_BUCKET
+      key: terraform.tfstate
+      region: ap-south-1
+    regions:
+      - ap-south-1
+    compare:
+      ignore_tags:
+        - driftctl_scan
+
+report_storage:
+  backend: s3
+  bucket: YOUR_TERRAFORM_STATE_BUCKET
+  prefix: scan-reports
+  region: ap-south-1
+
+alerting:
+  enabled: false
+  sns:
+    topic_arn: YOUR_SNS_TOPIC_ARN
+    region: ap-south-1
+  cloudtrail:
+    region: ap-south-1
+    lookback_minutes: 60
+  digest:
+    time: "09:00"
+    timezone: Asia/Kolkata

@@ -1,4 +1,4 @@
-# Stage 1: Build the Go application
+﻿# Stage 1: Build the Go application
 FROM golang:1.24-alpine AS builder
 
 RUN apk add --no-cache build-base
@@ -26,5 +26,6 @@ RUN apk add --no-cache ca-certificates libgcc
 WORKDIR /app
 
 COPY --from=builder /driftctl /driftctl
+COPY config.aws.yaml /app/config.aws.yaml
 
 ENTRYPOINT ["/driftctl"]

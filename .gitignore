@@ -1,48 +1,50 @@
-# If you prefer the allow list template instead of the deny list, see community template:
-# https://github.com/github/gitignore/blob/main/community/Golang/Go.AllowList.gitignore
-#
-# Build output
+﻿# Go build output
 /bin/
-
-# Binaries for programs and plugins
 *.exe
 *.exe~
 *.dll
 *.so
 *.dylib
-
-# Test binary, built with `go test -c`
 *.test
-
-# Code coverage profiles and other test artifacts
 *.out
 coverage.*
 *.coverprofile
 profile.cov
+vendor/
 
-# Dependency directories (remove the comment below to include it)
-# vendor/
-
-# Go workspace file
+# Go workspace
 go.work
 go.work.sum
 
-# env file
+# Environment and secrets
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+.aws/
 
-# Local database
+# Local application data
 *.db
+data/
 
-# Editor/IDE
-# .idea/
-# .vscode/
+# Local configuration
+config.aws.yaml
+config.local-test.yaml
+notification-state*.json
 
-# Terraform
-**/.terraform/*
+# Terraform downloaded providers and local state
+**/.terraform/
 *.tfstate
 *.tfstate.*
+*.tfplan
+*.tfplan.*
+
+# Terraform variable files
 *.tfvars
 *.tfvars.json
+
+# Terraform crash logs and overrides
 crash.log
 crash.*.log
 override.tf
@@ -50,14 +52,15 @@ override.tf.json
 *_override.tf
 *_override.tf.json
 
-# Terraform lock file should be committed
+# Keep Terraform dependency lock files
 !*.terraform.lock.hcl
-# Local application data
-data/
 
-# AWS credentials
-.aws/
+# Local AWS deployment files containing account-specific settings
+scheduler-target.json
+digest-scheduler-target.json
+task-definition-revision*.json
+digest-task-definition.json
 
-# Secrets
-*.pem
-*.key
+# Editor and IDE
+.idea/
+.vscode/

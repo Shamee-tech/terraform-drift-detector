@@ -1,4 +1,4 @@
-name: Drift Detector CI/CD
+﻿name: Drift Detector CI/CD
 
 on:
   push:
@@ -32,6 +32,21 @@ jobs:
 
       - name: Run tests
         run: go test ./...
+
+      - name: Prepare production configuration
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          AWS_CONFIG_YAML: ${{ secrets.AWS_CONFIG_YAML }}
+        run: |
+          if [ -z "$AWS_CONFIG_YAML" ]; then
+            echo "AWS_CONFIG_YAML secret is missing."
+            exit 1
+          fi
+          printf '%s' "$AWS_CONFIG_YAML" > config.aws.yaml
+
+      - name: Prepare example configuration
+        if: github.event_name != 'push' || github.ref != 'refs/heads/main'
+        run: cp config.example.yaml config.aws.yaml
 
       - name: Build Docker image
         run: docker build -t drift-detector:ci .

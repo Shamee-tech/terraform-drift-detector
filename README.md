@@ -131,41 +131,88 @@ CloudTrail attribution is best-effort. If no matching event is found within the 
 
 ## Repository Structure
 
-```text
 terraform-drift-detector/
-â”œâ”€â”€ cmd/
-â”‚   â”œâ”€â”€ driftctl/
-â”‚   â””â”€â”€ drift-server/
-â”œâ”€â”€ configs/
-â”œâ”€â”€ internal/
-â”‚   â”œâ”€â”€ alerts/
-â”‚   â”œâ”€â”€ api/
-â”‚   â”œâ”€â”€ archive/
-â”‚   â”œâ”€â”€ config/
-â”‚   â”œâ”€â”€ drift/
-â”‚   â”œâ”€â”€ model/
-â”‚   â”œâ”€â”€ output/
-â”‚   â”œâ”€â”€ providers/
-â”‚   â”œâ”€â”€ scan/
-â”‚   â”œâ”€â”€ scheduler/
-â”‚   â”œâ”€â”€ state/
-â”‚   â””â”€â”€ store/
-â”œâ”€â”€ infra/
-â”œâ”€â”€ testdata/
-â”œâ”€â”€ .github/
-â”‚   â””â”€â”€ workflows/
-â”‚       â””â”€â”€ ci.yml
-â”œâ”€â”€ config.example.yaml
-â”œâ”€â”€ Dockerfile
-â”œâ”€â”€ Makefile
-â”œâ”€â”€ go.mod
-â””â”€â”€ README.md
-```
+├── .github/
+│   └── workflows/
+│       └── ci.yml
+├── cmd/
+│   ├── drift-server/
+│   │   └── main.go
+│   └── driftctl/
+│       └── main.go
+├── configs/
+│   └── driftctl.yaml
+├── infra/
+│   ├── .terraform.lock.hcl
+│   ├── ec2.tf
+│   ├── iam_ec2.tf
+│   ├── main.tf
+│   ├── outputs.tf
+│   ├── provider.tf
+│   ├── security_groups.tf
+│   └── variables.tf
+├── internal/
+│   ├── alerts/
+│   │   ├── cloudtrail.go
+│   │   ├── manager.go
+│   │   ├── manager_test.go
+│   │   ├── s3_store.go
+│   │   ├── sns.go
+│   │   ├── state.go
+│   │   └── state_test.go
+│   ├── api/
+│   │   └── server.go
+│   ├── archive/
+│   │   └── s3.go
+│   ├── config/
+│   │   └── config.go
+│   ├── drift/
+│   │   ├── engine.go
+│   │   └── engine_test.go
+│   ├── model/
+│   │   └── resource.go
+│   ├── output/
+│   │   └── format.go
+│   ├── providers/
+│   │   ├── aws/
+│   │   │   ├── aws.go
+│   │   │   ├── fetch_ec2.go
+│   │   │   └── fetch_s3.go
+│   │   └── provider.go
+│   ├── scan/
+│   │   ├── scanner.go
+│   │   └── scanner_test.go
+│   ├── scheduler/
+│   │   └── scheduler.go
+│   ├── state/
+│   │   ├── extractor.go
+│   │   ├── extractor_test.go
+│   │   ├── reader.go
+│   │   └── s3.go
+│   └── store/
+│       ├── sqlite.go
+│       └── store.go
+├── testdata/
+│   └── state/
+│       └── sample.tfstate
+├── web/
+│   ├── index.html
+│   └── static/
+│       ├── app.js
+│       └── style.css
+├── .dockerignore
+├── .gitignore
+├── Dockerfile
+├── LICENSE
+├── Makefile
+├── README.md
+├── config.example.yaml
+├── go.mod
+└── go.sum
 
 ## Prerequisites
 
 For local development:
-
 - Go 1.24 or later
 - Git
 - Docker Desktop (optional, for container builds)

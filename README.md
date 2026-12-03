@@ -131,6 +131,7 @@ CloudTrail attribution is best-effort. If no matching event is found within the 
 
 ## Repository Structure
 
+```text
 terraform-drift-detector/
 ├── .github/
 │   └── workflows/
@@ -209,7 +210,7 @@ terraform-drift-detector/
 ├── config.example.yaml
 ├── go.mod
 └── go.sum
-
+```
 ## Prerequisites
 
 For local development:

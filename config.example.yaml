@@ -30,7 +30,7 @@ alerting:
     region: ap-south-1
   cloudtrail:
     region: ap-south-1
-    lookback_minutes: 60
+    lookback_minutes: 1440
   digest:
     time: "09:00"
     timezone: Asia/Kolkata

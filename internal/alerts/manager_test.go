@@ -3,6 +3,7 @@ package alerts
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,7 +11,6 @@ import (
 )
 
 // fakeStateStore keeps notification state in memory.
-// It does not connect to S3 or AWS.
 type fakeStateStore struct {
 	state *NotificationState
 }
@@ -21,7 +21,6 @@ func (f *fakeStateStore) Load(
 	if f.state == nil {
 		f.state = NewNotificationState()
 	}
-
 	return f.state, nil
 }
 
@@ -34,7 +33,6 @@ func (f *fakeStateStore) Save(
 }
 
 // fakeNotifier records messages in memory.
-// It does not send real emails or contact SNS.
 type fakeNotifier struct {
 	messages []string
 	subjects []string
@@ -50,9 +48,13 @@ func (f *fakeNotifier) Send(
 	return nil
 }
 
-// fakeCloudTrail never contacts AWS.
+// fakeCloudTrail simulates CloudTrail lookups without contacting AWS.
 type fakeCloudTrail struct {
-	calls int
+	calls          int
+	result         Attribution
+	err            error
+	lastResourceID string
+	lastEventNames []string
 }
 
 func (f *fakeCloudTrail) FindLatest(
@@ -62,11 +64,21 @@ func (f *fakeCloudTrail) FindLatest(
 	lookback time.Duration,
 ) (Attribution, error) {
 	f.calls++
+	f.lastResourceID = resourceID
+	f.lastEventNames = eventNames
 
-	return Attribution{
-		Found:      false,
-		LookupNote: "Fake CloudTrail: no event found",
-	}, nil
+	if f.err != nil {
+		return Attribution{}, f.err
+	}
+
+	if !f.result.Found && f.result.LookupNote == "" {
+		return Attribution{
+			Found:      false,
+			LookupNote: "Fake CloudTrail: no event found",
+		}, nil
+	}
+
+	return f.result, nil
 }
 
 func newTestManager(t *testing.T) (
@@ -140,14 +152,9 @@ func testReport(
 
 func TestFirstUrgentFindingSendsNotification(t *testing.T) {
 	ctx := context.Background()
-
 	manager, _, notifier, cloudTrail := newTestManager(t)
 
-	report := testReport(
-		"prod",
-		"scan-001",
-		urgentFinding("t3.small"),
-	)
+	report := testReport("prod", "scan-001", urgentFinding("t3.small"))
 
 	if err := manager.ProcessScan(ctx, report); err != nil {
 		t.Fatalf("process scan: %v", err)
@@ -168,7 +175,6 @@ func TestFirstUrgentFindingSendsNotification(t *testing.T) {
 
 func TestRepeatedFindingDoesNotSendDuplicate(t *testing.T) {
 	ctx := context.Background()
-
 	manager, _, notifier, cloudTrail := newTestManager(t)
 
 	finding := urgentFinding("t3.small")
@@ -179,7 +185,6 @@ func TestRepeatedFindingDoesNotSendDuplicate(t *testing.T) {
 	if err := manager.ProcessScan(ctx, first); err != nil {
 		t.Fatalf("first scan: %v", err)
 	}
-
 	if err := manager.ProcessScan(ctx, second); err != nil {
 		t.Fatalf("second scan: %v", err)
 	}
@@ -196,25 +201,14 @@ func TestRepeatedFindingDoesNotSendDuplicate(t *testing.T) {
 
 func TestChangedFindingSendsNewNotification(t *testing.T) {
 	ctx := context.Background()
-
 	manager, _, notifier, _ := newTestManager(t)
 
-	first := testReport(
-		"prod",
-		"scan-001",
-		urgentFinding("t3.small"),
-	)
-
-	second := testReport(
-		"prod",
-		"scan-002",
-		urgentFinding("t3.medium"),
-	)
+	first := testReport("prod", "scan-001", urgentFinding("t3.small"))
+	second := testReport("prod", "scan-002", urgentFinding("t3.medium"))
 
 	if err := manager.ProcessScan(ctx, first); err != nil {
 		t.Fatalf("first scan: %v", err)
 	}
-
 	if err := manager.ProcessScan(ctx, second); err != nil {
 		t.Fatalf("second scan: %v", err)
 	}
@@ -227,14 +221,9 @@ func TestChangedFindingSendsNewNotification(t *testing.T) {
 
 func TestLowFindingWaitsForDigest(t *testing.T) {
 	ctx := context.Background()
+	manager, _, notifier, cloudTrail := newTestManager(t)
 
-	manager, _, notifier, _ := newTestManager(t)
-
-	report := testReport(
-		"prod",
-		"scan-001",
-		lowFinding(),
-	)
+	report := testReport("prod", "scan-001", lowFinding())
 
 	if err := manager.ProcessScan(ctx, report); err != nil {
 		t.Fatalf("process scan: %v", err)
@@ -258,18 +247,94 @@ func TestLowFindingWaitsForDigest(t *testing.T) {
 		t.Fatalf("expected 1 digest notification, got %d",
 			len(notifier.messages))
 	}
+
+	if cloudTrail.calls != 1 {
+		t.Fatalf("expected 1 CloudTrail lookup for digest, got %d",
+			cloudTrail.calls)
+	}
+
+	if !strings.Contains(notifier.messages[0], "CloudTrail attribution: Pending") {
+		t.Fatal("expected digest to explain that CloudTrail attribution is pending")
+	}
+}
+
+func TestLowSeverityDigestIncludesCloudTrailAttribution(t *testing.T) {
+	ctx := context.Background()
+	manager, _, notifier, cloudTrail := newTestManager(t)
+
+	eventTime := time.Date(
+		2026, 12, 4, 3, 30, 0, 0, time.UTC,
+	)
+
+	cloudTrail.result = Attribution{
+		Found:     true,
+		Username:  "Shameema",
+		ActorType: "IAMUser",
+		SourceIP:  "203.0.113.10",
+		EventName: "CreateTags",
+		EventTime: eventTime,
+		EventID:   "event-123",
+	}
+
+	if err := manager.ProcessScan(
+		ctx,
+		testReport("prod", "scan-001", lowFinding()),
+	); err != nil {
+		t.Fatalf("process scan: %v", err)
+	}
+
+	sent, err := manager.SendDigest(ctx, "prod")
+	if err != nil {
+		t.Fatalf("send digest: %v", err)
+	}
+	if !sent {
+		t.Fatal("expected digest to be sent")
+	}
+
+	if len(notifier.messages) != 1 {
+		t.Fatalf("expected 1 digest email, got %d", len(notifier.messages))
+	}
+
+	message := notifier.messages[0]
+
+	expectedContent := []string{
+		"Daily Terraform drift digest",
+		"CloudTrail attribution:",
+		"IAM identity: Shameema",
+		"Actor type: IAMUser",
+		"Source IP: 203.0.113.10",
+		"API event: CreateTags",
+		"Event time: 2026-12-04T03:30:00Z",
+		"Event ID: event-123",
+	}
+
+	for _, expected := range expectedContent {
+		if !strings.Contains(message, expected) {
+			t.Errorf("digest email does not contain %q", expected)
+		}
+	}
+
+	if cloudTrail.calls != 1 {
+		t.Fatalf("expected 1 CloudTrail lookup, got %d", cloudTrail.calls)
+	}
+
+	if cloudTrail.lastResourceID != "sg-test123" {
+		t.Errorf("expected CloudTrail lookup for sg-test123, got %s",
+			cloudTrail.lastResourceID)
+	}
+
+	if len(cloudTrail.lastEventNames) == 0 ||
+		cloudTrail.lastEventNames[0] != "CreateTags" {
+		t.Errorf("expected CreateTags as the first CloudTrail event, got %v",
+			cloudTrail.lastEventNames)
+	}
 }
 
 func TestDigestDoesNotSendSameFindingTwice(t *testing.T) {
 	ctx := context.Background()
+	manager, _, notifier, cloudTrail := newTestManager(t)
 
-	manager, _, notifier, _ := newTestManager(t)
-
-	report := testReport(
-		"prod",
-		"scan-001",
-		lowFinding(),
-	)
+	report := testReport("prod", "scan-001", lowFinding())
 
 	if err := manager.ProcessScan(ctx, report); err != nil {
 		t.Fatalf("process scan: %v", err)
@@ -288,25 +353,24 @@ func TestDigestDoesNotSendSameFindingTwice(t *testing.T) {
 	if !firstSent {
 		t.Fatal("expected first digest to be sent")
 	}
-
 	if secondSent {
 		t.Fatal("expected second digest not to be sent")
 	}
-
 	if len(notifier.messages) != 1 {
 		t.Fatalf("expected exactly 1 notification, got %d",
 			len(notifier.messages))
+	}
+	if cloudTrail.calls != 1 {
+		t.Fatalf("expected only 1 CloudTrail lookup, got %d", cloudTrail.calls)
 	}
 }
 
 func TestResolvedFindingReturningSendsNewNotification(t *testing.T) {
 	ctx := context.Background()
-
 	manager, _, notifier, _ := newTestManager(t)
 
 	finding := urgentFinding("t3.small")
 
-	// First scan detects the finding.
 	if err := manager.ProcessScan(
 		ctx,
 		testReport("prod", "scan-001", finding),
@@ -314,7 +378,6 @@ func TestResolvedFindingReturningSendsNewNotification(t *testing.T) {
 		t.Fatalf("first scan: %v", err)
 	}
 
-	// Second scan contains no findings, so the old finding is resolved.
 	if err := manager.ProcessScan(
 		ctx,
 		testReport("prod", "scan-002"),
@@ -322,7 +385,6 @@ func TestResolvedFindingReturningSendsNewNotification(t *testing.T) {
 		t.Fatalf("resolution scan: %v", err)
 	}
 
-	// Third scan detects the same finding again.
 	if err := manager.ProcessScan(
 		ctx,
 		testReport("prod", "scan-003", finding),
@@ -338,12 +400,10 @@ func TestResolvedFindingReturningSendsNewNotification(t *testing.T) {
 
 func TestScanningWorkspaceDoesNotResolveOtherWorkspace(t *testing.T) {
 	ctx := context.Background()
-
 	manager, state, _, _ := newTestManager(t)
 
 	finding := urgentFinding("t3.small")
 
-	// Create an active finding in dev.
 	if err := manager.ProcessScan(
 		ctx,
 		testReport("dev", "scan-dev-001", finding),
@@ -353,7 +413,6 @@ func TestScanningWorkspaceDoesNotResolveOtherWorkspace(t *testing.T) {
 
 	devKey := FindingKey("dev", finding)
 
-	// Scan prod with no findings.
 	if err := manager.ProcessScan(
 		ctx,
 		testReport("prod", "scan-prod-001"),

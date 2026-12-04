@@ -85,11 +85,9 @@ func (m *Manager) ProcessScan(
 	if err != nil {
 		return err
 	}
-
 	if state == nil {
 		return fmt.Errorf("notification state store returned nil state")
 	}
-
 	if state.Findings == nil {
 		state.Findings = make(map[string]FindingRecord)
 	}
@@ -105,7 +103,6 @@ func (m *Manager) ProcessScan(
 
 		record, exists := state.Findings[key]
 
-		// A previously resolved finding that returns is a new occurrence.
 		if !exists || record.Status == StatusResolved {
 			record = FindingRecord{
 				Fingerprint:  key,
@@ -127,7 +124,6 @@ func (m *Manager) ProcessScan(
 
 		switch finding.Severity {
 		case model.SeverityLow:
-			// Low-severity findings wait for the daily digest.
 			if !record.DigestSent {
 				record.DigestPending = true
 			}
@@ -187,7 +183,6 @@ func (m *Manager) ProcessScan(
 		return err
 	}
 
-	// Record successful publication to suppress duplicate emails.
 	for _, key := range urgentKeys {
 		record := state.Findings[key]
 		record.ImmediateNotified = true
@@ -207,7 +202,6 @@ func (m *Manager) SendDigest(
 	if err != nil {
 		return false, err
 	}
-
 	if state == nil {
 		return false, fmt.Errorf("notification state store returned nil state")
 	}
@@ -232,7 +226,8 @@ func (m *Manager) SendDigest(
 		return false, nil
 	}
 
-	message := buildDigestMessage(workspace, pending)
+	// Include CloudTrail attribution for every digest finding.
+	message := m.buildDigestMessage(ctx, workspace, pending)
 
 	subject := fmt.Sprintf(
 		"[Drift Detector] Daily low-severity digest: %d finding(s)",
@@ -265,7 +260,7 @@ func (m *Manager) buildImmediateMessage(
 ) (string, error) {
 	var builder strings.Builder
 
-	fmt.Fprintf(&builder, "Terraform drift detected.\n\n")
+	builder.WriteString("Terraform drift detected.\n\n")
 	fmt.Fprintf(&builder, "Workspace: %s\n", workspace)
 	fmt.Fprintf(&builder, "Scan ID: %s\n", report.ScanID)
 	fmt.Fprintf(&builder, "Completed: %s\n\n",
@@ -298,21 +293,7 @@ func (m *Manager) buildImmediateMessage(
 			m.lookback,
 		)
 
-		if err != nil {
-			fmt.Fprintf(&builder, "CloudTrail attribution: Lookup failed: %v\n", err)
-		} else if attribution.Found {
-			fmt.Fprintf(&builder, "CloudTrail attribution:\n")
-			fmt.Fprintf(&builder, "  IAM identity: %s\n", displayValue(attribution.Username))
-			fmt.Fprintf(&builder, "  Actor type: %s\n", displayValue(attribution.ActorType))
-			fmt.Fprintf(&builder, "  Source IP: %s\n", displayValue(attribution.SourceIP))
-			fmt.Fprintf(&builder, "  API event: %s\n", displayValue(attribution.EventName))
-			fmt.Fprintf(&builder, "  Event time: %s\n", attribution.EventTime.UTC().Format(time.RFC3339))
-			fmt.Fprintf(&builder, "  Event ID: %s\n", displayValue(attribution.EventID))
-		} else {
-			fmt.Fprintf(&builder, "CloudTrail attribution: Pending - %s\n",
-				displayValue(attribution.LookupNote))
-		}
-
+		writeCloudTrailAttribution(&builder, attribution, err)
 		builder.WriteString("\n----------------------------------------\n\n")
 	}
 
@@ -321,7 +302,9 @@ func (m *Manager) buildImmediateMessage(
 	return builder.String(), nil
 }
 
-func buildDigestMessage(
+// buildDigestMessage includes CloudTrail attribution for each low-severity finding.
+func (m *Manager) buildDigestMessage(
+	ctx context.Context,
 	workspace string,
 	findings []FindingRecord,
 ) string {
@@ -352,13 +335,55 @@ func buildDigestMessage(
 
 		fmt.Fprintf(&builder, "First detected: %s\n",
 			finding.FirstSeen.UTC().Format(time.RFC3339))
-		fmt.Fprintf(&builder, "Last detected: %s\n\n",
+		fmt.Fprintf(&builder, "Last detected: %s\n",
 			finding.LastSeen.UTC().Format(time.RFC3339))
+
+		attribution, err := m.cloudTrail.FindLatest(
+			ctx,
+			finding.ResourceID,
+			eventNamesForRecord(finding),
+			m.lookback,
+		)
+
+		writeCloudTrailAttribution(&builder, attribution, err)
+		builder.WriteString("\n----------------------------------------\n\n")
 	}
 
 	builder.WriteString("Review these findings and reconcile them with Terraform.")
 
 	return builder.String()
+}
+
+// writeCloudTrailAttribution formats both successful and unsuccessful lookups.
+func writeCloudTrailAttribution(
+	builder *strings.Builder,
+	attribution Attribution,
+	lookupErr error,
+) {
+	if lookupErr != nil {
+		fmt.Fprintf(builder, "CloudTrail attribution: Lookup failed: %v\n", lookupErr)
+		return
+	}
+
+	if !attribution.Found {
+		fmt.Fprintf(builder, "CloudTrail attribution: Pending - %s\n",
+			displayValue(attribution.LookupNote))
+		return
+	}
+
+	builder.WriteString("CloudTrail attribution:\n")
+	fmt.Fprintf(builder, "  IAM identity: %s\n", displayValue(attribution.Username))
+	fmt.Fprintf(builder, "  Actor type: %s\n", displayValue(attribution.ActorType))
+	fmt.Fprintf(builder, "  Source IP: %s\n", displayValue(attribution.SourceIP))
+	fmt.Fprintf(builder, "  API event: %s\n", displayValue(attribution.EventName))
+
+	eventTime := "Not available"
+	if !attribution.EventTime.IsZero() {
+		eventTime = attribution.EventTime.UTC().Format(time.RFC3339)
+	}
+	fmt.Fprintf(builder, "  Event time: %s\n", eventTime)
+
+	fmt.Fprintf(builder, "  Event ID: %s\n", displayValue(attribution.EventID))
 }
 
 func eventNamesForFinding(finding model.DriftFinding) []string {
@@ -389,10 +414,40 @@ func eventNamesForFinding(finding model.DriftFinding) []string {
 		}
 
 	default:
+		return []string{"CreateTags", "DeleteTags"}
+	}
+}
+
+// eventNamesForRecord maps the stored finding back to the relevant CloudTrail events.
+func eventNamesForRecord(finding FindingRecord) []string {
+	switch {
+	case finding.Kind == string(model.DriftTagsChanged):
+		return []string{"CreateTags", "DeleteTags"}
+
+	case finding.ResourceType == "aws_security_group":
 		return []string{
-			"CreateTags",
-			"DeleteTags",
+			"ModifySecurityGroupRules",
+			"AuthorizeSecurityGroupIngress",
+			"RevokeSecurityGroupIngress",
+			"UpdateSecurityGroupRuleDescriptionsIngress",
+			"CreateSecurityGroup",
+			"DeleteSecurityGroup",
 		}
+
+	case finding.ResourceType == "aws_instance" &&
+		finding.Kind == string(model.DriftMissingInCloud):
+		return []string{"TerminateInstances"}
+
+	case finding.ResourceType == "aws_instance":
+		return []string{
+			"ModifyInstanceAttribute",
+			"RunInstances",
+			"StopInstances",
+			"StartInstances",
+		}
+
+	default:
+		return []string{"CreateTags", "DeleteTags"}
 	}
 }
 
